@@ -16,13 +16,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from knaswatch import __main__ as cli  # noqa: E402
-from knaswatch import notify, state, vault  # noqa: E402
+from knaswatch import notify, permits, state, vault  # noqa: E402
 from knaswatch.checker import (  # noqa: E402
+    STATUS_CHALLENGE,
     STATUS_CLEAR,
     STATUS_FINES,
+    CheckResult,
     _classify,
     _ResponseCollector,
 )
+from knaswatch.permits import STATUS_PERMIT, PermitResult  # noqa: E402
 from knaswatch.vault import Credentials, Recipient, TelegramConfig  # noqa: E402
 
 # The delivery-failure tests make the real notify module log real errors. They
@@ -66,14 +69,18 @@ class _Install:
     decision and the fingerprint write - and not a re-implementation of it.
     """
 
-    def __init__(self, recipients, notify_all_clear=False, profiles=(PROFILE,)):
+    def __init__(self, recipients, notify_all_clear=False, profiles=(PROFILE,),
+                 vehicles=()):
         self.profiles = list(profiles)
         self.recipients = list(recipients)
+        self.vehicles = list(vehicles)
         self.config = {"profiles": list(profiles), "notify_all_clear": notify_all_clear}
         self.saved = {}       # what state.json would hold
         self.sent = []        # (chat_id, text) that reached Telegram
         self.sending_fails = False
         self.results = {}     # profile -> what the site says this run
+        self.permits = {}     # plate -> what the dataset says this run
+        self.order = []       # ("permit", plate) / ("site", profile), in order
         self._undo = []
 
     # -- patching ------------------------------------------------------------
@@ -92,11 +99,15 @@ class _Install:
         # minutes for a test to finish.
         self._patch(cli, "_profile_gap_seconds", lambda interactive: 0.0)
         self._patch(cli, "check", self._check)
+        self._patch(cli, "check_permit", self._check_permit)
 
         self._patch(vault, "load_credentials",
                     lambda p: Credentials("000000018", "1234567") if p in self.profiles else None)
         self._patch(vault, "load_telegram", lambda: TelegramConfig("123:token", "1"))
         self._patch(vault, "load_recipients", lambda: list(self.recipients))
+        # Without this the test would read the vehicles of whoever is running
+        # it, and go and ask data.gov.il about them.
+        self._patch(vault, "load_vehicles", lambda: list(self.vehicles))
 
         self._patch(state, "list_profiles", lambda: list(self.profiles))
         self._patch(state, "load_config", lambda: dict(self.config))
@@ -116,7 +127,12 @@ class _Install:
     # -- stubs ---------------------------------------------------------------
 
     def _check(self, credentials, profile, headless=False, interactive=True):
+        self.order.append(("site", profile))
         return self.results[profile]
+
+    def _check_permit(self, plate, client=None):
+        self.order.append(("permit", plate))
+        return self.permits[plate]
 
     def _send(self, token, chat_id, text):
         if self.sending_fails:
@@ -130,6 +146,7 @@ class _Install:
             "fingerprint": fingerprint,
             "summary": summary,
             "consecutive_failures": failures,
+            "success": success,
         }
 
     # -- driving -------------------------------------------------------------
@@ -266,6 +283,69 @@ def test_each_persons_fine_is_reported_separately():
     fines = [body for _, body in messages if "🚨" in body]
     assert len(fines) == 2, "both phones hear about the one person who owes money"
     assert all(PROFILE in body for body in fines)
+
+
+# --- the cars, in the same run ----------------------------------------------
+
+PLATE = "4701479"
+
+
+def _permit(status=STATUS_PERMIT):
+    return PermitResult(
+        plate=PLATE,
+        status=status,
+        summary="has a disabled parking permit",
+        summary_he=f"לרכב מספר {PLATE} יש תג נכה",
+    )
+
+
+def test_the_permits_are_checked_before_the_browser_is_opened():
+    """The whole reason the permit check exists where it does: it cannot be
+    stopped by a CAPTCHA, so it must not be standing behind one."""
+    with _Install(_two_phones(), vehicles=[PLATE]) as install:
+        install.permits = {PLATE: _permit()}
+        install.run_day(**{PROFILE: _site_result(SPEEDING)})
+
+    assert install.order == [("permit", PLATE), ("site", PROFILE)], install.order
+
+
+def test_a_car_is_reported_even_when_the_site_asks_for_a_captcha():
+    challenged = CheckResult(
+        status=STATUS_CHALLENGE,
+        summary="the site asked for a CAPTCHA",
+        retryable=False,
+    )
+    with _Install(_two_phones(), vehicles=[PLATE]) as install:
+        install.permits = {PLATE: _permit()}
+        messages = install.run_day(**{PROFILE: challenged})
+
+    assert [body for _, body in messages if PLATE in body], messages
+    assert install.exit_code == 1, "the fines half still failed"
+
+
+def test_a_car_answer_is_sent_again_the_next_day():
+    """Unlike a fine, an unchanged permit is still worth saying out loud - that
+    is what was asked for."""
+    with _Install(_two_phones(), vehicles=[PLATE]) as install:
+        install.permits = {PLATE: _permit()}
+        first = install.run_day(**{PROFILE: _clean_result()})
+        second = install.run_day(**{PROFILE: _clean_result()})
+
+    assert [chat for chat, body in first if PLATE in body] == ["111", "222"]
+    assert [chat for chat, body in second if PLATE in body] == ["111", "222"]
+
+
+def test_a_car_nobody_could_be_told_about_is_not_recorded_as_checked():
+    """An undelivered answer must not let --if-stale skip the retry."""
+    with _Install(_two_phones(), vehicles=[PLATE]) as install:
+        install.permits = {PLATE: _permit()}
+        install.sending_fails = True
+        install.run_day(**{PROFILE: _clean_result()})
+        key = permits.state_key(PLATE)
+        recorded = install.saved[key]
+
+    assert recorded["status"] == STATUS_PERMIT
+    assert not recorded["success"], "an undelivered answer is not a finished check"
 
 
 if __name__ == "__main__":

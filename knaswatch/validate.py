@@ -37,6 +37,18 @@ def is_plausible_license(value: str) -> bool:
     return 1 <= len(digits) <= 7
 
 
+def is_plausible_plate(value: str) -> bool:
+    """Israeli vehicle registration numbers, by shape only.
+
+    Five digits is a motorcycle or an older plate, seven the common car plate,
+    eight the current one. There is no public check digit, and the permit
+    dataset itself holds plates as short as five digits - so the bounds are kept
+    exactly as wide as reality and no wider.
+    """
+    digits = normalize_digits(value)
+    return 5 <= len(digits) <= 8
+
+
 def is_valid_profile_name(name: str) -> bool:
     """Profile names become keyring entry names and appear in notifications."""
     return bool(name) and len(name) <= 40 and "::" not in name

@@ -20,6 +20,11 @@ from .checker import (
     STATUS_FINES,
     CheckResult,
 )
+from .permits import (
+    STATUS_NO_PERMIT,
+    STATUS_PERMIT,
+    PermitResult,
+)
 from .vault import TelegramConfig
 
 log = logging.getLogger("knaswatch")
@@ -51,6 +56,24 @@ def broadcast(token: str, recipients: list, profile: str, text: str) -> list:
     failed = []
     for recipient in recipients:
         if not recipient.wants(profile):
+            continue
+        try:
+            send_to_chat(token, recipient.chat_id, text)
+        except NotifyError as exc:
+            log.error("Could not notify %s: %s", recipient.label, exc)
+            failed.append(recipient.label)
+    return failed
+
+
+def broadcast_household(token: str, recipients: list, text: str) -> list:
+    """Send one message about the household itself - a car, not a person.
+
+    Same delivery behaviour as `broadcast`, different audience: see
+    Recipient.wants_vehicles for why a per-person recipient is skipped.
+    """
+    failed = []
+    for recipient in recipients:
+        if not recipient.wants_vehicles():
             continue
         try:
             send_to_chat(token, recipient.chat_id, text)
@@ -221,6 +244,29 @@ def format_result(profile: str, result: CheckResult) -> str:
     return f"⚠️ <b>KnasWatch</b> - הבדיקה עבור <b>{name}</b> נכשלה\n\n{body}"
 
 
+def format_permit(result: PermitResult) -> str:
+    """Build the disabled parking permit message.
+
+    The plate number is the whole point of the message, so unlike everywhere
+    else it is written out in full here - this is the one place, along with the
+    credential vault, where the complete number appears.
+
+    An error never borrows the wording of an answer: "no permit" is a fact the
+    dataset stated, and a failed lookup did not state it.
+    """
+    plate = html.escape(result.plate)
+
+    if result.status == STATUS_PERMIT:
+        return f"♿ <b>KnasWatch</b> - לרכב מספר <b>{plate}</b> יש תג נכה"
+
+    if result.status == STATUS_NO_PERMIT:
+        return f"🚗 <b>KnasWatch</b> - לרכב מספר <b>{plate}</b> אין תג נכה"
+
+    body = html.escape(result.summary_he or result.summary or "")
+    return (f"⚠️ <b>KnasWatch</b> - בדיקת תג הנכה לרכב <b>{plate}</b> נכשלה\n\n"
+            f"{body}")
+
+
 __all__ = [
     "NotifyError",
     "PairedChat",
@@ -228,6 +274,8 @@ __all__ = [
     "send_message",
     "send_to_chat",
     "broadcast",
+    "broadcast_household",
     "pair_chat",
     "format_result",
+    "format_permit",
 ]

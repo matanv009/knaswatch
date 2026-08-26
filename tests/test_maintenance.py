@@ -185,8 +185,10 @@ def test_a_form_that_reformats_the_number_is_still_accepted():
 class _Install:
     """One installation: the vault, config, state and scheduler, in memory."""
 
-    def __init__(self, profiles=("Barak", "Dad"), recipients=None):
+    def __init__(self, profiles=("Barak", "Dad"), recipients=None,
+                 vehicles=("4701479",)):
         self.profiles = list(profiles)
+        self.vehicles = list(vehicles)
         self.credentials = {"Barak": BARAK, "Dad": DAD}
         self.results = {name: {"status": "clear", "fingerprint": "clear",
                                "last_success_at": "2026-08-15T09:00:00+03:00"}
@@ -220,6 +222,12 @@ class _Install:
                     lambda n, i, l: self.credentials.__setitem__(n, Credentials(i, l)))
         self._patch(vault, "delete_credentials",
                     lambda n: self.credentials.pop(n, None))
+        # Stubbed for the same reason as the credentials: an uninstall reaches
+        # for these, and an unpatched one would delete the numbers of whoever is
+        # running the tests.
+        self._patch(vault, "load_vehicles", lambda: list(self.vehicles))
+        self._patch(vault, "save_vehicles", self._save_vehicles)
+        self._patch(vault, "delete_vehicles", self._delete_vehicles)
         self._patch(vault, "load_telegram", lambda: None)
         self._patch(vault, "delete_telegram", self._delete_telegram)
         self._patch(vault, "load_recipients", lambda: list(self.recipients))
@@ -267,6 +275,12 @@ class _Install:
 
     def _save_recipients(self, recipients):
         self.recipients = list(recipients)
+
+    def _save_vehicles(self, plates):
+        self.vehicles = [str(p) for p in plates]
+
+    def _delete_vehicles(self):
+        self.vehicles = []
 
     def _delete_telegram(self):
         self.telegram_deleted = True
@@ -415,6 +429,17 @@ def test_uninstall_removes_every_stored_number():
     assert install.telegram_deleted
     # Whoever runs this has to be able to see what they are about to lose.
     assert "Barak" in install.output and "Dad" in install.output
+
+
+def test_uninstall_removes_the_stored_vehicle_numbers():
+    """A vehicle number is stored like every other identifying number here, so
+    "nothing KnasWatch stored is left" has to cover it as well."""
+    with _Install() as install:
+        code = install.uninstall()
+
+    assert code == 0
+    assert install.vehicles == [], install.vehicles
+    assert "vehicle number" in install.output, install.output
 
 
 def test_uninstall_removes_the_scheduled_task_first():

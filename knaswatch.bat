@@ -40,7 +40,7 @@ echo   ==========================================
 echo.
 echo     1.  First-time setup (ID + licence, Telegram, daily check)
 echo     2.  Connect Telegram notifications
-echo     3.  Check now, all profiles
+echo     3.  Check now - parking permits, then all profiles
 echo     4.  Status (configuration and last results)
 echo     5.  Add another person
 echo     6.  Rename a person
@@ -53,10 +53,13 @@ echo    12.  Finish an interrupted check (after a CAPTCHA message)
 echo    13.  Correct someone's ID or licence number
 echo    14.  Remove one person (everyone else stays)
 echo    15.  Uninstall - delete everything KnasWatch stored
+echo    16.  Check the disabled parking permits now
+echo    17.  Add a car to the parking permit check
+echo    18.  Remove a car from the parking permit check
 echo     0.  Exit
 echo.
 set "CHOICE="
-set /p "CHOICE=  Choose 0-15 and press Enter: "
+set /p "CHOICE=  Choose 0-18 and press Enter: "
 
 REM Empty means the user just pressed Enter, or that there is no interactive
 REM input at all (piped/redirected). Exit rather than loop forever.
@@ -79,10 +82,13 @@ if "%CHOICE%"=="12" set "ARGS=check --all --if-stale 12" & goto :run
 if "%CHOICE%"=="13" set "ARGS=change-numbers"  & goto :run
 if "%CHOICE%"=="14" set "ARGS=remove-profile"  & goto :run
 if "%CHOICE%"=="15" set "ARGS=uninstall"       & goto :run
+if "%CHOICE%"=="16" set "ARGS=permits"         & goto :run
+if "%CHOICE%"=="17" set "ARGS=add-vehicle"     & goto :run
+if "%CHOICE%"=="18" set "ARGS=remove-vehicle"  & goto :run
 if "%CHOICE%"=="0" exit /b 0
 
 echo.
-echo   Please type a number from 0 to 15.
+echo   Please type a number from 0 to 18.
 echo.
 pause
 goto :menu

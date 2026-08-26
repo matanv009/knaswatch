@@ -13,6 +13,7 @@ from . import APP_NAME
 
 SERVICE = APP_NAME
 _TELEGRAM_KEY = "telegram"
+_VEHICLES_KEY = "vehicles"
 
 
 class Credentials(NamedTuple):
@@ -39,6 +40,16 @@ class Recipient(NamedTuple):
 
     def wants(self, profile: str) -> bool:
         return not self.profiles or profile in self.profiles
+
+    def wants_vehicles(self) -> bool:
+        """Whether this chat should hear about the household's cars.
+
+        A vehicle belongs to no profile, so `wants` has nothing to match on.
+        Somebody narrowed down to one person's fines has been given the smallest
+        scope on offer, and a car they were never told about is not part of it -
+        only a recipient who already hears about everyone gets these.
+        """
+        return not self.profiles
 
     def describe(self) -> str:
         scope = "all profiles" if not self.profiles else ", ".join(self.profiles)
@@ -95,6 +106,27 @@ def load_credentials(profile: str) -> Optional[Credentials]:
 
 def delete_credentials(profile: str) -> None:
     _delete(_profile_key(profile))
+
+
+def load_vehicles() -> list:
+    """The plate numbers whose disabled parking permit is watched.
+
+    In the vault with everything else: a plate is on the outside of the car, but
+    it still names a specific household, and this tool keeps every identifying
+    number out of its files without exception.
+    """
+    data = _get(_VEHICLES_KEY)
+    if not data:
+        return []
+    return [str(plate) for plate in (data.get("plates") or [])]
+
+
+def save_vehicles(plates) -> None:
+    _set(_VEHICLES_KEY, {"plates": [str(plate) for plate in plates]})
+
+
+def delete_vehicles() -> None:
+    _delete(_VEHICLES_KEY)
 
 
 def save_telegram(token: str, chat_id: str, recipients=None) -> None:

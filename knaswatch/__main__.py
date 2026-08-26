@@ -26,17 +26,22 @@ from .logging_setup import close_log_file, file_log, setup_logging
 from .notify import (
     NotifyError,
     broadcast,
+    broadcast_household,
+    format_permit,
     format_result,
     pair_chat,
     send_message,
     send_to_chat,
 )
+from .permits import check_permit, mask_plate
 from .validate import (
     is_plausible_license,
+    is_plausible_plate,
     is_valid_israeli_id,
     is_valid_profile_name,
     normalize_digits,
 )
+from . import permits
 from . import schedule as scheduler
 from . import state, vault
 
@@ -115,6 +120,67 @@ def cmd_add_profile(args) -> int:
     state.add_profile(name)
     print(f"\n  Stored in the OS credential vault ({vault.vault_backend_name()}).")
     print(f"  Profile '{name}' is ready.")
+    return 0
+
+
+def _pick_vehicle(action: str) -> str:
+    """Choose one watched vehicle from a numbered list, or "" if nothing was chosen.
+
+    The full number is shown here because that is how a person knows which car
+    is which, and this is a prompt on the owner's own screen rather than
+    something written down - the log file and state.json only get the mask.
+    """
+    plates = vault.load_vehicles()
+    if not plates:
+        print(f"No vehicles are being watched yet. Run:  {INVOCATION} add-vehicle")
+        return ""
+
+    print(f"\nWhich vehicle do you want to {action}?")
+    for index, plate in enumerate(plates, 1):
+        print(f"    {index}. {plate}")
+    answer = input(f"  Choose 1-{len(plates)} (anything else cancels): ").strip()
+
+    if not answer.isdigit() or not 1 <= int(answer) <= len(plates):
+        print("  Cancelled; nothing was changed.")
+        return ""
+    return plates[int(answer) - 1]
+
+
+def cmd_add_vehicle(args) -> int:
+    """Start watching one more vehicle's disabled parking permit.
+
+    The number is typed in rather than passed as an argument, like every other
+    identifying number here: command lines are visible to any other process on
+    the machine, and they end up in the shell's history.
+    """
+    plates = vault.load_vehicles()
+    plate = normalize_digits(input("Vehicle registration number: "))
+
+    if not is_plausible_plate(plate):
+        print("  ! An Israeli vehicle number is 5 to 8 digits.")
+        return 1
+    if plate in plates:
+        print(f"  Vehicle {plate} is already being watched.")
+        return 0
+
+    vault.save_vehicles(plates + [plate])
+    print(f"\n  Stored in the OS credential vault ({vault.vault_backend_name()}).")
+    print(f"  Vehicle {plate} is now checked for a disabled parking permit "
+          "on every run.")
+    return 0
+
+
+def cmd_remove_vehicle(args) -> int:
+    plate = _pick_vehicle("stop watching")
+    if not plate:
+        return 1
+
+    vault.save_vehicles([p for p in vault.load_vehicles() if p != plate])
+    state.reset_profile(permits.state_key(plate))
+
+    remaining = vault.load_vehicles()
+    print(f"\n  Stopped watching vehicle {plate}.")
+    print(f"  Still watched: {', '.join(remaining) if remaining else 'no vehicles'}")
     return 0
 
 
@@ -439,12 +505,15 @@ def cmd_uninstall(args) -> int:
     back off a machine short of hunting through Credential Manager by hand.
     """
     profiles = state.list_profiles()
+    vehicles = vault.load_vehicles()
     configured = vault.load_telegram() is not None
 
     print("Uninstall KnasWatch\n")
     print("This permanently deletes:")
     print(f"  - the stored ID and licence numbers for {len(profiles)} person(s)"
           + (f": {', '.join(profiles)}" if profiles else ""))
+    if vehicles:
+        print(f"  - the {len(vehicles)} stored vehicle number(s)")
     print("  - the Telegram bot token and the list of who gets alerts "
           f"({'configured' if configured else 'not configured'})")
     if sys.platform == "win32":
@@ -475,6 +544,10 @@ def cmd_uninstall(args) -> int:
             vault.delete_credentials(name)
         except vault.VaultError as exc:
             problems.append(f"the numbers for '{name}' are still in the vault: {exc}")
+    try:
+        vault.delete_vehicles()
+    except vault.VaultError as exc:
+        problems.append(f"the vehicle numbers are still in the vault: {exc}")
     try:
         vault.delete_telegram()
     except vault.VaultError as exc:
@@ -607,17 +680,121 @@ def _should_notify(profile: str, result, previous: dict, force: bool) -> bool:
     return previous.get("consecutive_failures", 0) + 1 >= FAILURES_BEFORE_ALERT
 
 
+def _should_notify_permit(result, previous: dict, force: bool) -> bool:
+    """Every answered permit lookup is reported, whether or not it changed.
+
+    Different from fines on purpose. A fine is news and an unchanged answer is
+    not, so `_should_notify` stays quiet; a permit check is a daily confirmation
+    that was asked for in both directions - "has a permit" and "does not" are
+    equally the thing the reader wanted to see. Only failures are held back, and
+    only until they repeat, exactly as they are for a profile.
+    """
+    if force or result.ok:
+        return True
+    return previous.get("consecutive_failures", 0) + 1 >= FAILURES_BEFORE_ALERT
+
+
+def _check_vehicles(telegram, recipients, *, if_stale=None, force=False) -> int:
+    """Look up every watched vehicle's disabled parking permit and report it.
+
+    Returns the exit code contribution: non-zero if a lookup failed or a message
+    could not be delivered.
+    """
+    plates = vault.load_vehicles()
+    if not plates:
+        return 0
+
+    exit_code = 0
+    for plate in plates:
+        key = permits.state_key(plate)
+        # The log file and state.json only ever see the masked number; see
+        # permits.mask_plate.
+        masked = mask_plate(plate)
+
+        if if_stale is not None:
+            age = state.hours_since_success(key)
+            if age is not None and age < if_stale:
+                log.info("Skipping vehicle %s - checked %.1fh ago.", masked, age)
+                continue
+
+        log.info("Checking vehicle %s...", masked)
+        result = check_permit(plate)
+        previous = state.get_profile_state(key)
+
+        if result.ok:
+            failures = 0
+            log.info("Vehicle %s: %s.", masked, result.summary)
+        else:
+            failures = previous.get("consecutive_failures", 0) + 1
+            log.error("Vehicle %s: %s.", masked, result.summary)
+            file_log.info("Vehicle %s: %s | %s", masked, result.summary, result.detail)
+            exit_code = 1
+
+        notified = True
+        if _should_notify_permit(result, previous, force):
+            if telegram is None:
+                log.warning("Telegram is not configured; skipping notification.")
+            else:
+                wanted = [r for r in recipients if r.wants_vehicles()]
+                if not wanted:
+                    log.warning("No recipient is subscribed to the household's vehicles.")
+                else:
+                    failed = broadcast_household(
+                        telegram.token, recipients, format_permit(result)
+                    )
+                    delivered = len(wanted) - len(failed)
+                    log.info("Permit result for %s sent to %d of %d recipient(s).",
+                             masked, delivered, len(wanted))
+                    if failed:
+                        exit_code = 1
+                    notified = delivered > 0
+
+        # An undelivered answer is not a finished check: leaving success unset
+        # keeps --if-stale from skipping the vehicle on the next run, which is
+        # what gives the message a second chance to be sent.
+        state.update_profile_state(
+            key,
+            status=result.status,
+            summary=result.summary,
+            failures=failures,
+            success=result.ok and notified,
+        )
+
+    return exit_code
+
+
+def cmd_permits(args) -> int:
+    """Check the watched vehicles' permits without touching the fines site."""
+    plates = vault.load_vehicles()
+    if not plates:
+        print(f"No vehicles are being watched. Run:  {INVOCATION} add-vehicle")
+        return 1
+    return _check_vehicles(
+        vault.load_telegram(), vault.load_recipients(),
+        if_stale=args.if_stale, force=True,
+    )
+
+
 def cmd_check(args) -> int:
     profiles = state.list_profiles() if args.all else [args.profile]
     profiles = [p for p in profiles if p]
 
-    if not profiles:
-        print(f"No profiles configured. Run:  {INVOCATION} setup")
-        return 1
-
     telegram = vault.load_telegram()
     recipients = vault.load_recipients()
+
+    # The permit lookups go first, and deliberately so. They are plain HTTP
+    # against an open dataset, so no CAPTCHA stands in front of them; run after
+    # the browser work instead, a challenge - or a Chrome that will not start -
+    # would take the permit answers down with it, and they never needed to be.
     exit_code = 0
+    if args.all:
+        exit_code = _check_vehicles(telegram, recipients, if_stale=args.if_stale,
+                                    force=args.force_notify)
+
+    if not profiles:
+        print(f"No profiles configured. Run:  {INVOCATION} setup")
+        return exit_code or 1
+
     visited = False  # whether this run has already been to the site
     # A scheduled run has nobody sitting in front of it, so it must not stop and
     # wait for a CAPTCHA to be answered.
@@ -718,17 +895,27 @@ def cmd_status(args) -> int:
     if sys.platform == "win32":
         print(f"  Scheduled task   : {scheduler.task_status()}")
 
+    saved = state.load_state()
+
+    if profiles:
+        print("\n  Profiles:")
+        for profile in profiles:
+            info = saved.get(profile, {})
+            checked = info.get("checked_at", "never")
+            summary = info.get("summary", "-")
+            print(f"    {profile:<20} {checked:<28} {summary}")
+
+    plates = vault.load_vehicles()
+    if plates:
+        print("\n  Vehicles (disabled parking permit):")
+        for plate in plates:
+            info = saved.get(permits.state_key(plate), {})
+            checked = info.get("checked_at", "never")
+            summary = info.get("summary", "-")
+            print(f"    {plate:<20} {checked:<28} {summary}")
+
     if not profiles:
         print(f"\n  No profiles yet. Run:  {INVOCATION} setup")
-        return 0
-
-    print("\n  Profiles:")
-    saved = state.load_state()
-    for profile in profiles:
-        info = saved.get(profile, {})
-        checked = info.get("checked_at", "never")
-        summary = info.get("summary", "-")
-        print(f"    {profile:<20} {checked:<28} {summary}")
     return 0
 
 
@@ -752,7 +939,8 @@ def cmd_unschedule(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="knaswatch",
-        description="Daily check for Israeli traffic fines (ecom.gov.il).",
+        description="Daily check for Israeli traffic fines (ecom.gov.il) and "
+                    "disabled parking permits (data.gov.il).",
     )
     parser.add_argument("--verbose", action="store_true", help="verbose logging")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -778,6 +966,19 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("add-profile", help="add a person")
     p.add_argument("name", nargs="?")
     p.set_defaults(func=cmd_add_profile)
+
+    p = sub.add_parser("permits",
+                       help="check the watched vehicles for a disabled parking permit")
+    p.add_argument("--if-stale", type=float, metavar="HOURS", default=None,
+                   help="skip a vehicle that was already checked within HOURS")
+    p.set_defaults(func=cmd_permits)
+
+    sub.add_parser("add-vehicle",
+                   help="watch another vehicle's disabled parking permit").set_defaults(
+        func=cmd_add_vehicle)
+
+    sub.add_parser("remove-vehicle", help="stop watching a vehicle").set_defaults(
+        func=cmd_remove_vehicle)
 
     sub.add_parser("recipients", help="list who receives alerts").set_defaults(
         func=cmd_recipients)

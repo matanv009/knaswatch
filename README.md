@@ -5,6 +5,11 @@ Collection Authority portal ([ecom.gov.il](https://ecom.gov.il/voucherspa/input/
 with your ID number and driver's licence number, and sends you a Telegram message
 when something new appears.
 
+It can also watch your cars' **disabled parking permit** (תג נכה) status in the
+Ministry of Transport's open dataset on
+[data.gov.il](https://data.gov.il/he/datasets/ministry_of_transport/rechev-tag-nachim/c8b9f9c8-4612-4068-934f-d4acd2e3c06e),
+and tells you where each car stands on every run.
+
 Runs entirely on your own computer. There is no server, no account, and no
 KnasWatch service — everyone who uses it runs their own copy.
 
@@ -49,6 +54,9 @@ Your ID and licence numbers are the whole point of the design.
 - **Notifications and logs never contain them.** Telegram messages carry only the
   profile nickname and the result. The log formatter additionally masks any run
   of 7 or more digits, so a careless future log line cannot leak one either.
+  The one deliberate exception is a vehicle number in a parking permit message,
+  where the number *is* the message; even there, the log and `state.json` get it
+  masked down to its last three digits.
 - **Settings live outside this folder**, in `%LOCALAPPDATA%\KnasWatch`, so nothing
   can be committed by accident.
 - **You can take them off the machine again.** `knaswatch.bat uninstall` deletes
@@ -134,6 +142,9 @@ knaswatch.bat add-recipient     # also alert someone else's Telegram
 knaswatch.bat check --all       # check everyone now
 knaswatch.bat status            # configuration and last results
 knaswatch.bat add-profile       # add another person
+knaswatch.bat permits           # check the cars' parking permits now
+knaswatch.bat add-vehicle       # watch another car's parking permit
+knaswatch.bat remove-vehicle    # stop watching a car
 knaswatch.bat change-numbers    # correct someone's ID or licence number
 knaswatch.bat remove-profile    # delete one person, leaving the others
 knaswatch.bat unschedule        # remove the daily task
@@ -143,6 +154,31 @@ knaswatch.bat uninstall         # delete everything KnasWatch stored
 `change-numbers`, `remove-profile` and `rename-profile` ask which person from a
 numbered list when you do not name one — which is the only workable way to pick
 somebody whose nickname is Hebrew.
+
+### Disabled parking permits (תג נכה)
+
+Add a car with **17** in the menu (`add-vehicle`) and every run tells you where
+it stands: *לרכב מספר 1234567 יש תג נכה*, or *אין תג נכה*. Both answers are sent
+every time — unlike fines, where an unchanged result is not news, this one is a
+confirmation you asked to see. Menu **16** (`permits`) runs it on its own,
+without opening a browser.
+
+Three things worth knowing:
+
+- **It runs before the fines check, always.** The permit lookup is a plain query
+  against an open dataset, so no CAPTCHA stands in front of it. Running it first
+  means a challenge on the fines site — or a Chrome that will not start — cannot
+  take the permit answers down with it.
+- **A failed lookup is never reported as "no permit".** The dataset lists the
+  cars that *have* one, so every failure produces an empty answer; each one is
+  reported as a failure in its own words instead.
+- **The vehicle number is stored like every other number here** — in the
+  credential vault, typed in rather than passed on a command line. The log file
+  and `state.json` only ever see it masked (`****479`); the full number appears
+  in the Telegram message, which is the point of the message.
+
+Vehicle messages go to the recipients who hear about *everyone*. Somebody
+subscribed to one person's fines only is not sent the household's cars.
 
 ### "No match between the ID and the licence number"
 
