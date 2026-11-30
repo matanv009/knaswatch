@@ -398,8 +398,9 @@ def cmd_config(args) -> int:
     cadence = getattr(args, "fines_every_days", None)
     if cadence is not None:
         # "existing" puts the key back to None, which is the only value that
-        # leaves the retries in place: every interval, 1 included, pins each
-        # run to a single attempt with no challenge retry. Until this choice
+        # restores the full retries and the day's spare triggers: every
+        # interval, 1 included, caps each due run at one visit, plus one
+        # delayed retry if reCAPTCHA refuses it. Until this choice
         # existed the key could be set from the CLI but never cleared again,
         # so a one-word answer to "check less often" was a one-way door.
         config["automatic_fines_every_days"] = (
@@ -425,10 +426,12 @@ def cmd_config(args) -> int:
     interval = config.get("automatic_fines_every_days")
     description = ("existing schedule with retries" if interval is None else
                    "off (Telegram buttons only)" if interval == 0 else
-                   f"one attempt per person every {interval} day(s), without retries")
+                   f"one attempt per person every {interval} day(s), "
+                   "retried once only if the CAPTCHA refuses it")
     weekday = config.get("automatic_fines_weekday")
     if interval and weekday is not None:
-        description = f"one attempt per person every {state.WEEKDAYS[weekday].capitalize()}, without retries"
+        description = (f"one attempt per person every {state.WEEKDAYS[weekday].capitalize()}, "
+                       "retried once only if the CAPTCHA refuses it")
     print(f"  Automatic fines checks   : {description}")
     print("    Parking permit scheduling and manual check buttons are unchanged.")
     return 0
@@ -876,9 +879,14 @@ def cmd_check(args) -> int:
         log.info("Checking %s...", profile)
         options = {"headless": args.headless, "interactive": interactive}
         if automatic:
-            # A failed connection must not trigger repeated visits from this
-            # run, or from later task triggers inside the configured interval.
-            options.update(attempts=1, challenge_retries=0)
+            # One visit per due run: a failed connection gets no second attempt
+            # from this run, and later triggers inside the interval stay away.
+            # A CAPTCHA challenge is the one exception and keeps its single
+            # delayed retry. A refusal is a coin flip on that visit, not a
+            # verdict on the person - and without the retry one refusal cost
+            # the whole interval, which is what had people restarting their
+            # router to get a fresh address and running the check by hand.
+            options.update(attempts=1)
         if getattr(args, "no_challenge_retry", False):
             options["challenge_retries"] = 0
         result = check(credentials, profile, **options)

@@ -211,6 +211,30 @@ def test_wrong_numbers_are_not_retried_by_the_challenge_loop():
     assert slept == [], slept
 
 
+def test_a_cadence_run_still_retries_a_challenge_once():
+    """attempts=1 is what a weekly or N-day cadence passes.
+
+    Before, the cadence also zeroed the challenge retry, so a single refusal
+    on the one Monday visit lost the week - and the person restarted their
+    router to get a fresh address and ran it by hand.
+    """
+    runs = _Runs(_challenge(), _clear())
+    result, slept = _check(runs, attempts=1)
+    assert result.status == STATUS_CLEAR, result
+    assert len(runs.calls) == 2, runs.calls
+    assert len(slept) == 1, slept
+
+
+def test_a_cadence_run_does_not_retry_a_failed_connection():
+    """The exception is the challenge alone: a connection error is one visit."""
+    failed = CheckResult(status=STATUS_ERROR, summary="connection timed out")
+    runs = _Runs(failed, _clear())
+    result, slept = _check(runs, attempts=1)
+    assert result.status == STATUS_ERROR, result
+    assert len(runs.calls) == 1, runs.calls
+    assert slept == [], slept
+
+
 def test_the_retry_can_be_switched_off():
     runs = _Runs(_challenge(), _clear())
     result, slept = _check(runs, challenge_retries=0)

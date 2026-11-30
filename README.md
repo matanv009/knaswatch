@@ -221,15 +221,18 @@ bot you made in Telegram, which you remove with `/deletebot` at
 `knaswatch.bat config --fines-weekday monday` runs one automatic fines attempt
 per person on Mondays, at the first scheduled trigger while the PC is logged in
 (normally 09:00–09:20). Manual checks do not move this weekly appointment.
-Failures wait until the following Monday; if the PC is off all Monday, that
+A CAPTCHA refusal gets one more try 15-25 minutes later in the same run; any
+other failure waits until the following Monday. If the PC is off all Monday, that
 week's automatic fines check is skipped. Car permit checks stay on their schedule.
 
 `knaswatch.bat config --fines-every-days 7` limits automatic fines checks to
 one attempt per person every seven days. Use `3` for every three days, `1`
 for once per 24 hours, or `off` for manual checks only. An unsuccessful attempt
 also starts this interval: later scheduled triggers do not retry a failed
-connection. Automatic checks in this mode make only one browser attempt, with
-no immediate or delayed CAPTCHA retry. Telegram buttons still run checks on
+connection. Automatic checks in this mode make one browser attempt with no
+immediate retry. The single exception is a CAPTCHA challenge, which gets one
+more attempt 15-25 minutes later: a refusal is a coin flip on that visit, and
+without the retry one refusal cost the whole interval. Telegram buttons still run checks on
 request, and parking permit checks keep their existing schedule.
 
 This limit is applied by the checker, so it also works with an existing Windows
@@ -238,9 +241,9 @@ task without needing permission to replace that task. Without an explicit
 
 `knaswatch.bat config --fines-every-days existing` is the way back to it, and
 clears a `--fines-weekday` setting too. It is the only value that restores the
-retries: every interval, `1` included, caps a run at one browser attempt with
-no CAPTCHA retry, so a blocked check waits for the next interval rather than
-for the same day's later triggers. `off` is not the way back - that means
+full retries and the same day's spare triggers: every interval, `1` included,
+caps a run at one browser attempt plus that single CAPTCHA retry, and a check
+that still fails waits for the next interval. `off` is not the way back - that means
 manual checks only. `knaswatch.bat config` prints the current setting.
 
 ### Does the computer need to be on 24/7?

@@ -423,7 +423,9 @@ def test_weekly_policy_does_not_retry_a_failed_check_at_later_triggers():
         second = install.run_day()
         assert install.order == [("site", PROFILE)], install.order
         assert len(first) == 2 and not second, (first, second)
-        assert install.check_options == [{"attempts": 1, "challenge_retries": 0}]
+        # One visit; the challenge retry is left to check() and fires only on
+        # a challenge - see test_classify for what it does with each result.
+        assert install.check_options == [{"attempts": 1}], install.check_options
         assert install.saved[PROFILE]["consecutive_failures"] == 1
 
 
@@ -507,15 +509,17 @@ def test_monday_failure_is_not_retried_until_the_next_monday():
         assert install.order == [("site", PROFILE)], install.order
         assert install.saved[PROFILE]["last_automatic_check_at"] == MONDAY.isoformat()
         assert state.weekday_check_due(PROFILE, 0, now=MONDAY + timedelta(days=7))
-        assert install.check_options == [{"attempts": 1, "challenge_retries": 0}]
+        # One visit; the challenge retry is left to check() and fires only on
+        # a challenge - see test_classify for what it does with each result.
+        assert install.check_options == [{"attempts": 1}], install.check_options
 
 
 def test_existing_cadence_clears_the_weekly_policy_and_restores_retries():
     """The way back from "check less often" - without it the key was one-way.
 
-    An interval of any size pins each run to attempts=1 with no challenge
-    retry, so only the absent value gives the scheduled task's spare triggers
-    and the delayed retry back. "off" is not it: that means manual only.
+    An interval of any size pins each run to attempts=1 and keeps later
+    triggers away after a failure, so only the absent value gives the
+    scheduled task's spare triggers and the immediate retry back. "off" is not it: that means manual only.
     """
     with _Install(_two_phones()) as install, patch.object(state, "datetime", wraps=datetime) as clock:
         clock.now.return_value = MONDAY
