@@ -22,7 +22,13 @@ LOG_FILE = DATA_DIR / "knaswatch.log"
 DEFAULT_CONFIG: dict[str, Any] = {
     "profiles": [],
     "notify_all_clear": False,
+    # None preserves the existing scheduler until a cadence is explicitly set.
+    # 0 means manual fines checks only; positive values count days per attempt.
+    "automatic_fines_every_days": None,
+    "automatic_fines_weekday": None,
 }
+
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
 def ensure_dir() -> None:
@@ -122,6 +128,7 @@ def update_profile_state(
     summary: str = "",
     failures: int = 0,
     success: bool = False,
+    automatic: bool = False,
 ) -> None:
     state = load_state()
     now = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
@@ -135,6 +142,8 @@ def update_profile_state(
         # Kept separate from checked_at: a failed attempt must not make the day
         # look done, or a CAPTCHA would silently cost us that day's check.
         "last_success_at": now if success else previous.get("last_success_at"),
+        # Manual checks must not move a fixed weekly automatic appointment.
+        "last_automatic_check_at": now if automatic else previous.get("last_automatic_check_at"),
     }
     save_state(state)
 
@@ -142,6 +151,33 @@ def update_profile_state(
 # Kept as literals rather than imported from checker, which already imports this
 # module. Only successful statuses count as a completed check.
 _SUCCESS_STATUSES = ("clear", "fines")
+
+
+def hours_since_check(profile: str) -> Optional[float]:
+    """Age of the last attempted check, including an unsuccessful attempt."""
+    stamp = get_profile_state(profile).get("checked_at")
+    if not stamp:
+        return None
+    try:
+        when = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return (datetime.now(timezone.utc) - when.astimezone(timezone.utc)).total_seconds() / 3600
+
+
+def weekday_check_due(profile: str, weekday: int, now=None) -> bool:
+    """One automatic attempt on the selected local weekday, even after failure."""
+    now = now if now is not None else datetime.now().astimezone()
+    if now.weekday() != weekday:
+        return False
+    stamp = get_profile_state(profile).get("last_automatic_check_at")
+    if not stamp:
+        return True
+    try:
+        previous = datetime.fromisoformat(stamp).astimezone(now.tzinfo)
+    except (TypeError, ValueError):
+        return True
+    return previous.date() < now.date()
 
 
 def hours_since_success(profile: str) -> Optional[float]:

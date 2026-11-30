@@ -388,18 +388,49 @@ def cmd_rename_profile(args) -> int:
 
 def cmd_config(args) -> int:
     config = state.load_config()
+    changed = False
     if args.toggle_all_clear:
         config["notify_all_clear"] = not config.get("notify_all_clear", False)
-        state.save_config(config)
+        changed = True
     elif args.all_clear is not None:
         config["notify_all_clear"] = args.all_clear == "on"
+        changed = True
+    cadence = getattr(args, "fines_every_days", None)
+    if cadence is not None:
+        # "existing" puts the key back to None, which is the only value that
+        # leaves the retries in place: every interval, 1 included, pins each
+        # run to a single attempt with no challenge retry. Until this choice
+        # existed the key could be set from the CLI but never cleared again,
+        # so a one-word answer to "check less often" was a one-way door.
+        config["automatic_fines_every_days"] = (
+            None if cadence == "existing"
+            else 0 if cadence == "off"
+            else int(cadence)
+        )
+        config["automatic_fines_weekday"] = None
+        changed = True
+    weekday = getattr(args, "fines_weekday", None)
+    if weekday is not None:
+        config["automatic_fines_every_days"] = 7
+        config["automatic_fines_weekday"] = state.WEEKDAYS.index(weekday)
+        changed = True
+    if changed:
         state.save_config(config)
 
     on = config.get("notify_all_clear", False)
     print("Settings")
     print(f"  Daily 'all clear' message : {'on' if on else 'off'}")
     print("    on  - a message every day, so silence means something is broken")
-    print("    off - messages only when fines appear or checks keep failing")
+    print("    off - messages only when fines appear or a check fails")
+    interval = config.get("automatic_fines_every_days")
+    description = ("existing schedule with retries" if interval is None else
+                   "off (Telegram buttons only)" if interval == 0 else
+                   f"one attempt per person every {interval} day(s), without retries")
+    weekday = config.get("automatic_fines_weekday")
+    if interval and weekday is not None:
+        description = f"one attempt per person every {state.WEEKDAYS[weekday].capitalize()}, without retries"
+    print(f"  Automatic fines checks   : {description}")
+    print("    Parking permit scheduling and manual check buttons are unchanged.")
     return 0
 
 
@@ -797,8 +828,28 @@ def cmd_check(args) -> int:
     # A scheduled run has nobody sitting in front of it, so it must not stop and
     # wait for a CAPTCHA to be answered.
     interactive = not args.unattended
+    config = state.load_config()
+    interval = config.get("automatic_fines_every_days")
+    weekday = config.get("automatic_fines_weekday")
+    # Telegram requests use force_notify, so they always remain available.
+    automatic = args.unattended and not args.force_notify and interval is not None
 
     for profile in profiles:
+        if automatic:
+            if interval == 0:
+                log.info("Skipping %s - automatic fines checks are off.", profile)
+                continue
+            if weekday is not None:
+                if not state.weekday_check_due(profile, weekday):
+                    log.info("Skipping %s - not due for the weekly %s check.",
+                             profile, state.WEEKDAYS[weekday])
+                    continue
+            else:
+                age = state.hours_since_check(profile)
+                if age is not None and age < interval * 24:
+                    log.info("Skipping %s - attempted %.1fh ago; next automatic attempt "
+                             "is after %d days, including after a failure.", profile, age, interval)
+                    continue
         credentials = vault.load_credentials(profile)
         if credentials is None:
             log.error("Profile '%s' has no stored numbers; re-add it.", profile)
@@ -809,7 +860,7 @@ def cmd_check(args) -> int:
         # day hold several scheduled attempts as CAPTCHA insurance while still
         # touching the site about once a day - and rare contact is precisely what
         # keeps reCAPTCHA from challenging us in the first place.
-        if args.if_stale is not None:
+        if args.if_stale is not None and not (automatic and weekday is not None):
             age = state.hours_since_success(profile)
             if age is not None and age < args.if_stale:
                 log.info("Skipping %s - checked %.1fh ago.", profile, age)
@@ -823,8 +874,14 @@ def cmd_check(args) -> int:
             time.sleep(gap)
 
         log.info("Checking %s...", profile)
-        result = check(credentials, profile, headless=args.headless,
-                       interactive=interactive)
+        options = {"headless": args.headless, "interactive": interactive}
+        if automatic:
+            # A failed connection must not trigger repeated visits from this
+            # run, or from later task triggers inside the configured interval.
+            options.update(attempts=1, challenge_retries=0)
+        if getattr(args, "no_challenge_retry", False):
+            options["challenge_retries"] = 0
+        result = check(credentials, profile, **options)
         visited = True
         previous = state.get_profile_state(profile)
 
@@ -879,6 +936,7 @@ def cmd_check(args) -> int:
             summary=result.summary,
             failures=failures,
             success=result.ok,
+            **({"automatic": True} if automatic and weekday is not None else {}),
         )
 
     return exit_code
@@ -1043,6 +1101,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="send a message every day even when nothing was found")
     p.add_argument("--toggle-all-clear", action="store_true",
                    help="flip the daily all-clear message on or off")
+    frequency = p.add_mutually_exclusive_group()
+    frequency.add_argument("--fines-every-days",
+                   choices=["off", "1", "3", "7", "existing"],
+                   help="automatic fines check interval, including after failures; "
+                        "off keeps manual checks only; existing hands the pacing back "
+                        "to the scheduled task and restores its retries")
+    frequency.add_argument("--fines-weekday", choices=state.WEEKDAYS,
+                           help="one automatic fines attempt on this weekday each week")
     p.set_defaults(func=cmd_config)
 
     p = sub.add_parser("change-numbers",
