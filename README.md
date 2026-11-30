@@ -8,7 +8,7 @@ when something new appears.
 It can also watch your cars' **disabled parking permit** (תג נכה) status in the
 Ministry of Transport's open dataset on
 [data.gov.il](https://data.gov.il/he/datasets/ministry_of_transport/rechev-tag-nachim/c8b9f9c8-4612-4068-934f-d4acd2e3c06e),
-and tells you where each car stands on every run.
+and tells you where each car stands each morning at 09:00.
 
 Runs entirely on your own computer. There is no server, no account, and no
 KnasWatch service — everyone who uses it runs their own copy.
@@ -157,17 +157,21 @@ somebody whose nickname is Hebrew.
 
 ### Disabled parking permits (תג נכה)
 
-Add a car with **17** in the menu (`add-vehicle`) and every run tells you where
+Add a car with **17** in the menu (`add-vehicle`) and the daily 09:00 check tells you where
 it stands: *לרכב מספר 1234567 יש תג נכה*, or *אין תג נכה*. Both answers are sent
-every time — unlike fines, where an unchanged result is not news, this one is a
+each morning — unlike fines, where an unchanged result is not news, this one is a
 confirmation you asked to see. Menu **16** (`permits`) runs it on its own,
 without opening a browser.
 
 Three things worth knowing:
 
-- **It runs before the fines check, always.** The permit lookup is a plain query
-  against an open dataset, so no CAPTCHA stands in front of it. Running it first
-  means a challenge on the fines site — or a Chrome that will not start — cannot
+- **It has its own 09:00 Windows task.** There is no random delay or catch-up
+  at login if the morning was missed. Fines retry tasks skip permits, so they
+  cannot send overnight or evening permit messages. The PC must be logged in
+  and online at 09:00. Manual checks and Telegram buttons still work anytime.
+  The permit lookup is a plain query
+  against an open dataset, so no CAPTCHA stands in front of it. Running it
+  independently means a challenge on the fines site — or a Chrome that will not start — cannot
   take the permit answers down with it.
 - **A failed lookup is never reported as "no permit".** The dataset lists the
   cars that *have* one, so every failure produces an empty answer; each one is

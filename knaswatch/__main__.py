@@ -787,7 +787,7 @@ def cmd_check(args) -> int:
     # the browser work instead, a challenge - or a Chrome that will not start -
     # would take the permit answers down with it, and they never needed to be.
     exit_code = 0
-    if args.all:
+    if args.all and not getattr(args, "skip_permits", False):
         exit_code = _check_vehicles(telegram, recipients, if_stale=args.if_stale,
                                     force=args.force_notify)
 
@@ -958,6 +958,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="never wait for a CAPTCHA to be answered; used by the scheduled task")
     p.add_argument("--force-notify", action="store_true",
                    help="send a notification even if nothing changed")
+    p.add_argument("--no-challenge-retry", action="store_true",
+                   help="report a CAPTCHA immediately instead of retrying much later")
+    p.add_argument("--skip-permits", action="store_true",
+                   help="check fines only; automatic permits have their own 09:00 task")
     p.add_argument("--if-stale", type=float, metavar="HOURS", default=None,
                    help="skip a profile that already succeeded within HOURS; lets the "
                         "day hold spare attempts without extra visits to the site")
