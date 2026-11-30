@@ -117,6 +117,13 @@ def _collector(submit, basket=None):
 
 # --- the form is never submitted holding the wrong numbers ------------------
 
+class _FakeKeyboard:
+    """Stub for page.keyboard used by the fill-and-verify loop."""
+
+    def press(self, _key):
+        pass
+
+
 class _FakeForm:
     """Just enough of a Playwright page to drive the fill-and-verify loop.
 
@@ -128,8 +135,15 @@ class _FakeForm:
         self.values = {}
         self.interfere = interfere or (lambda form: None)
         self.settles = 0
+        self.keyboard = _FakeKeyboard()
 
     def fill(self, selector, value):
+        self.values[selector] = value
+
+    def click(self, _selector):
+        pass
+
+    def type(self, selector, value, **_kwargs):
         self.values[selector] = value
 
     def input_value(self, selector):

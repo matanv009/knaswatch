@@ -673,12 +673,9 @@ def _should_notify(profile: str, result, previous: dict, force: bool) -> bool:
             return True  # fines were paid or cancelled - worth knowing
         return state.load_config()["notify_all_clear"]
 
-    if result.status == STATUS_CHALLENGE:
-        # Only worth a message once: repeating it daily would be nagging.
-        return previous.get("status") != STATUS_CHALLENGE
-
-    # Errors: stay quiet about a one-off blip, speak up if it keeps failing.
-    return previous.get("consecutive_failures", 0) + 1 >= FAILURES_BEFORE_ALERT
+    # Every unsuccessful fines run must be visible, including the first one.
+    # The checker has already exhausted its retries before returning here.
+    return True
 
 
 def _should_notify_permit(result, previous: dict, force: bool) -> bool:

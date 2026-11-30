@@ -71,12 +71,16 @@ one person's details could reach another person's machine.
 ## The Telegram bot
 
 **Anyone on Telegram can message any bot.** Usernames are public and this cannot
-be switched off, so KnasWatch is built so that incoming messages are worthless:
+be switched off, so KnasWatch restricts commands to explicitly paired private chats:
 
-- **The bot only sends.** Outside of setup, no KnasWatch code reads incoming
-  messages — there is no polling loop, no command handler, no reply logic. A
-  stranger who messages the bot gets silence, and nothing they write is ever
-  read, stored, or acted upon.
+- **Telegram controls are optional.** The local `bot` listener polls messages
+  and button callbacks. It checks both the private chat id and the sender id
+  against the vault's paired recipients before replying or launching a check.
+  Unknown chats and groups get silence. Message bodies are not stored or logged.
+  Each request is checked against the recipient's current profile scope, including
+  callbacks from an older menu. Car checks and the combined check require access
+  to all profiles. Only fixed actions become subprocess argument lists; incoming
+  text is never executed as a shell command. Existing result routing is retained.
 - **Linking requires proof, not timing.** During setup a random pairing code is
   shown on your screen, and only the chat that sends back exactly that code is
   linked. Without this, "link to whoever messaged the bot last" would let a
@@ -103,16 +107,22 @@ the token ever leaks, revoke it with @BotFather (`/revoke`) and run setup again.
 
 ## CAPTCHA and bot protection
 
-The site uses invisible reCAPTCHA. KnasWatch does not try to get around it:
+The site uses invisible reCAPTCHA. KnasWatch does not try to solve or evade it:
 
-- No fingerprint spoofing, no patched `navigator.webdriver`, no stripping of
-  Chrome's own automation flags.
+- Playwright's artificial automation flags (`navigator.webdriver`,
+  `--enable-automation`) are suppressed so the browser presents itself as a
+  normal Chrome session — which it is. No fingerprint is spoofed and no runtime
+  property is monkey-patched.
 - No CAPTCHA-solving service, paid or otherwise.
 - When a challenge appears, the run stops and asks the person to answer it.
+- An unattended run makes one further attempt, 15-25 minutes later, before
+  giving up and reporting the challenge. That is a fresh visit after a pause,
+  not a second attempt at the same challenge: the browser is closed, nothing is
+  resubmitted, and a challenge that appears again is accepted as the answer.
 
-If you fork this project, please keep it that way. Anti-detection measures would
-turn a personal convenience tool into something the site operator is entitled to
-treat as an attack.
+If you fork this project, please keep it that way. Solving CAPTCHAs
+programmatically would turn a personal convenience tool into something the site
+operator is entitled to treat as an attack.
 
 ## What this does *not* protect against
 

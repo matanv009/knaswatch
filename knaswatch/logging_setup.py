@@ -1,8 +1,12 @@
-"""Logging with a redaction filter applied at the formatter level.
+"""Logging that redacts identifying numbers on the way out.
 
-The filter is the safety net, not the primary defence: no call site is supposed
-to pass an identifying number to the logger in the first place. It exists so
-that a future careless log line cannot leak one either.
+Twice over: a filter on the record, and a formatter over the finished line. The
+filter cannot see a traceback, because a traceback is only rendered afterwards -
+and tracebacks are now logged deliberately, so something has to cover them.
+
+Both are the safety net, not the primary defence: no call site is supposed to
+pass an identifying number to the logger in the first place. They exist so that
+a future careless log line cannot leak one either.
 """
 
 import logging
@@ -38,6 +42,19 @@ class RedactingFilter(logging.Filter):
                 redact(a) if isinstance(a, str) else a for a in record.args
             )
         return True
+
+
+class RedactingFormatter(logging.Formatter):
+    """Redact the finished line, traceback included.
+
+    The filter above only ever sees `msg` and `args`. A traceback is rendered
+    afterwards, by the formatter, out of whatever text the exception happened to
+    be carrying - so it goes straight past the filter. That matters now that the
+    last-resort handler in `__main__` logs tracebacks on purpose.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
 
 
 def make_console_safe() -> None:
@@ -80,7 +97,7 @@ def setup_logging(verbose: bool = False) -> logging.Logger:
 
     logger.setLevel(logging.DEBUG if verbose else logging.INFO)
     redactor = RedactingFilter()
-    formatter = logging.Formatter("%(asctime)s  %(levelname)-7s  %(message)s")
+    formatter = RedactingFormatter("%(asctime)s  %(levelname)-7s  %(message)s")
 
     file_handler = RotatingFileHandler(
         LOG_FILE, maxBytes=512_000, backupCount=3, encoding="utf-8"
@@ -96,7 +113,7 @@ def setup_logging(verbose: bool = False) -> logging.Logger:
     # attaching a stream handler to it would raise on every single record.
     if sys.stderr is not None:
         console = logging.StreamHandler()
-        console.setFormatter(logging.Formatter("%(message)s"))
+        console.setFormatter(RedactingFormatter("%(message)s"))
         console.addFilter(redactor)
         logger.addHandler(console)
 

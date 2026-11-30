@@ -274,7 +274,10 @@ deliberate settings:
   need to be on 24/7**. If it was off at 09:00, the check runs at the next login.
 
 The scheduled run passes `--unattended`: with nobody sitting there, a CAPTCHA
-challenge is reported by Telegram rather than waited on.
+challenge cannot be waited on. It is retried once, 15-25 minutes later, because
+a challenge is a per-attempt decision rather than a lasting one — the same
+numbers refused at 09:12 often go through cleanly at 09:34. If the second
+attempt is challenged too, the run gives up and tells you by Telegram.
 
 On macOS or Linux, add a cron entry instead:
 

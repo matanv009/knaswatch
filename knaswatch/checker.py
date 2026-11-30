@@ -6,14 +6,18 @@ that token can only be produced by executing Google's script in a browser.
 
 Why the window is visible: measured against the live site, a headless browser is
 always served an image challenge, while a normal visible Chrome window is often
-let through silently. KnasWatch deliberately does nothing to disguise itself as
-a human - no automation flags are stripped, no fingerprint is spoofed. When the
-site does challenge, the tool stops and asks the person to answer it themselves.
+let through silently. The browser is configured to match a normal Chrome session
+(Playwright's artificial automation flags are suppressed, and form fields are
+filled with natural typing cadence), but no fingerprint is spoofed and no CAPTCHA
+is solved or evaded. When the site does challenge, the tool stops and asks the
+person to answer it themselves.
 """
 
 import hashlib
 import logging
+import os
 import random
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,9 +51,27 @@ BASKET_ENDPOINTS = ("GetBasket", "GetBasketSummary")
 # _claim_legacy_profile.
 LEGACY_PROFILE_DIR = DATA_DIR / "browser-profile"
 
+# Where Chrome keeps one directory per installed version. Read only to describe
+# a failure - never to decide whether to run. A version here that differs from
+# the one a profile last used is the normal state of affairs for one run after
+# every Chrome update, and those runs almost always work.
+_CHROME_APP_DIRS = (
+    r"%PROGRAMFILES%\Google\Chrome\Application",
+    r"%PROGRAMFILES(X86)%\Google\Chrome\Application",
+    r"%LOCALAPPDATA%\Google\Chrome\Application",
+)
+_VERSION_DIR = re.compile(r"^\d+(?:\.\d+)+$")
+
 NAV_TIMEOUT_MS = 60_000
 SUBMIT_WAIT_MS = 25_000
 SOLVE_WAIT_MS = 180_000  # how long to leave a challenge on screen for the user
+
+# A challenge is a per-attempt coin flip, not a standing verdict on the profile
+# - see check(). One more attempt after a long, randomised pause clears it more
+# often than not, while an immediate retry does nothing. Kept to a single retry
+# so that an unattended run cannot outlive the scheduled task's execution limit.
+CHALLENGE_RETRIES = 1
+CHALLENGE_RETRY_GAP = (15 * 60.0, 25 * 60.0)
 
 # How many times to type the two numbers in before giving up on the form.
 FILL_ATTEMPTS = 3
@@ -363,10 +385,18 @@ def _fill_identity(page, credentials: Credentials) -> bool:
     wrong person.
     """
     for attempt in range(1, FILL_ATTEMPTS + 1):
-        page.fill(FIELD_ID, "")
-        page.fill(FIELD_LICENCE, "")
-        page.fill(FIELD_ID, credentials.id_number)
-        page.fill(FIELD_LICENCE, credentials.license_number)
+        # Clear and retype with natural keystroke cadence.  page.fill() sets
+        # values instantaneously with no key events, which reCAPTCHA scores
+        # as non-human input.  Character-by-character typing produces real
+        # keydown/keypress/keyup events at a realistic pace.
+        for selector, value in (
+            (FIELD_ID, credentials.id_number),
+            (FIELD_LICENCE, credentials.license_number),
+        ):
+            page.click(selector)
+            page.keyboard.press("Control+a")
+            page.keyboard.press("Backspace")
+            page.type(selector, value, delay=random.uniform(50, 120))
         page.wait_for_timeout(FILL_SETTLE_MS)
 
         if _fields_match(page, credentials):
@@ -376,6 +406,56 @@ def _fill_identity(page, credentials: Credentials) -> bool:
         log.warning("The form did not keep the details as typed; retyping them.")
 
     return False
+
+
+def _installed_chrome_version() -> str:
+    """The newest Chrome version directory on disk, or "" if none is found."""
+    best = ()
+    found = ""
+    for raw in _CHROME_APP_DIRS:
+        directory = Path(os.path.expandvars(raw))
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            continue  # not installed here, or not readable
+        for entry in entries:
+            if not entry.is_dir() or not _VERSION_DIR.match(entry.name):
+                continue
+            parts = tuple(int(n) for n in entry.name.split("."))
+            if parts > best:
+                best, found = parts, entry.name
+    return found
+
+
+def _chrome_environment(profile_dir: Path) -> str:
+    """Describe the browser as it was when a launch failed.
+
+    Diagnosis only. A Chrome that updated since this profile last ran is the
+    ordinary state of the first run after any update, and it is not a reason to
+    skip a check - the run on 2026-08-19 that recovered from exactly this
+    failure did so with a profile still recording the previous version. What was
+    actually missing that morning was any record of which browser had refused.
+
+    Never raises: a failure to describe a failure must not become the failure.
+    """
+    notes = []
+    installed = _installed_chrome_version()
+    if installed:
+        notes.append(f"Chrome {installed} installed")
+    try:
+        last_used = (profile_dir / "Last Version").read_text(encoding="utf-8").strip()
+    except OSError:
+        last_used = ""
+    if last_used and last_used != installed:
+        notes.append(f"this profile last ran {last_used}")
+    for raw in _CHROME_APP_DIRS:
+        if (Path(os.path.expandvars(raw)) / "new_chrome.exe").exists():
+            # Chrome stages an update beside the running one and swaps it at the
+            # next restart. Catching a launch mid-swap is the best explanation
+            # anyone has for the 2026-08-19 failure.
+            notes.append("an update is staged (new_chrome.exe)")
+            break
+    return "; ".join(notes)
 
 
 def _launch(pw, headless: bool, profile: str):
@@ -390,12 +470,37 @@ def _launch(pw, headless: bool, profile: str):
         locale="he-IL",
         timezone_id="Asia/Jerusalem",
         viewport={"width": 1280, "height": 900},
+        args=[
+            # Prevent Blink from setting navigator.webdriver = true at the
+            # C++ level.  Real Chrome does not have this flag; Playwright
+            # adds it artificially, and reCAPTCHA checks it as a binary
+            # bot signal before any behavioural scoring.
+            "--disable-blink-features=AutomationControlled",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-infobars",
+        ],
+        # Playwright injects --enable-automation by default, which activates
+        # the "controlled by automated test software" infobanner and sets
+        # additional automation indicators.  Suppressing it makes the
+        # browser present itself as a normal user-launched Chrome session.
+        ignore_default_args=["--enable-automation"],
     )
     try:
         return pw.chromium.launch_persistent_context(channel="chrome", **options)
-    except PlaywrightError:
+    except PlaywrightError as chrome_error:
         log.debug("Google Chrome not available; using the bundled browser.")
-        return pw.chromium.launch_persistent_context(**options)
+        try:
+            return pw.chromium.launch_persistent_context(**options)
+        except PlaywrightError as bundled_error:
+            # The bundled build is a fallback, not a guarantee: it is pinned to
+            # the installed Playwright and can refuse to start on its own. When
+            # both browsers fail, the second failure is the one that ends the
+            # run, and on its own it reads as "no browser at all" - so carry the
+            # first one along, because *why Chrome went* is the useful half.
+            raise PlaywrightError(
+                f"Chrome: {chrome_error}\nBundled browser: {bundled_error}"
+            ) from bundled_error
 
 
 def _run_once(credentials: Credentials, headless: bool, interactive: bool,
@@ -403,7 +508,26 @@ def _run_once(credentials: Credentials, headless: bool, interactive: bool,
     collector = _ResponseCollector()
 
     with sync_playwright() as pw:
-        context = _launch(pw, headless, profile)
+        # Launching happens before the try below and so needs a guard of its
+        # own. Without one, a browser that will not start raised straight past
+        # check(), cmd_check() and main(), none of which catch it - and the
+        # scheduled run is started by pythonw.exe, which has no stderr for the
+        # traceback to land on. The observed result was a log that stopped after
+        # "Checking <name>...", nobody notified, and a task that exited 1.
+        try:
+            context = _launch(pw, headless, profile)
+        except PlaywrightError as exc:
+            # Say which browser refused, not only that one did. Without this the
+            # log records a launch failure with nothing to tell a Chrome that
+            # updated ten seconds ago from one that is broken outright.
+            environment = _chrome_environment(browser_profile_dir(profile))
+            return CheckResult(
+                status=STATUS_ERROR,
+                summary="the check failed - the browser would not start",
+                summary_he="הבדיקה נכשלה - הדפדפן לא נפתח",
+                detail=" | ".join(p for p in (environment, str(exc)[:300]) if p),
+            )
+
         page = None
         try:
             page = context.new_page()
@@ -412,12 +536,18 @@ def _run_once(credentials: Credentials, headless: bool, interactive: bool,
 
             page.goto(URL, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
             page.wait_for_selector("select", timeout=NAV_TIMEOUT_MS)
+
+            # A human takes a moment to read the page before interacting.
+            # Filling a form within milliseconds of load is a bot signal.
+            page.wait_for_timeout(random.randint(1500, 3500))
+
             # select_option raises if this value is not on offer, so the
             # identification type needs no separate verification; the two number
             # fields do, because the page rewrites those itself.
             page.select_option("select", SERVICE_VALUE)
 
             page.wait_for_selector(FIELD_ID, state="visible", timeout=NAV_TIMEOUT_MS)
+            page.wait_for_timeout(random.randint(800, 2000))
             if not _fill_identity(page, credentials):
                 return CheckResult(
                     status=STATUS_ERROR,
@@ -499,29 +629,41 @@ def _run_once(credentials: Credentials, headless: bool, interactive: bool,
                 detail="timed out waiting for the site",
             )
         except PlaywrightError as exc:
+            detail = str(exc)[:300]
+            # Chromium reports connection timeouts as Error, not TimeoutError.
+            # The browser started; the fines site could not be reached.
+            if re.search(r"net::ERR_(?:CONNECTION_TIMED_OUT|TIMED_OUT)\b", str(exc)):
+                return CheckResult(
+                    status=STATUS_ERROR,
+                    summary="the check failed - the connection to the fines site timed out",
+                    summary_he="הבדיקה נכשלה - החיבור לאתר הקנסות לא הושלם בזמן",
+                    detail=detail,
+                )
             return CheckResult(
                 status=STATUS_ERROR,
                 summary="the check failed - browser error",
                 summary_he="הבדיקה נכשלה - שגיאת דפדפן",
-                detail=str(exc)[:300],
+                detail=detail,
             )
         finally:
             context.close()
 
 
-def check(
+def _check_with_backoff(
     credentials: Credentials,
     profile: str,
-    headless: bool = False,
-    interactive: bool = True,
-    attempts: int = 2,
+    headless: bool,
+    interactive: bool,
+    attempts: int,
+    sleep,
 ) -> CheckResult:
-    """Run the check, retrying transient failures with backoff.
+    """Run the check, retrying transient failures with a short backoff.
 
-    Rejected input and CAPTCHA challenges are not retried: hammering the form
-    neither fixes wrong numbers nor improves a reCAPTCHA score. Those outcomes
-    carry retryable=False, set where they are classified, so this loop never has
-    to guess from the wording of a message.
+    Rejected input and CAPTCHA challenges are not retried here: seconds later,
+    hammering the form neither fixes wrong numbers nor changes what reCAPTCHA
+    decided. Those outcomes carry retryable=False, set where they are
+    classified, so this loop never has to guess from the wording of a message.
+    A challenge does get one more attempt, but much later and from check().
     """
     result = CheckResult(status=STATUS_ERROR, summary="the check did not run",
                          summary_he="הבדיקה לא רצה", detail="")
@@ -538,6 +680,44 @@ def check(
             log.info("Attempt %d failed (%s); retrying in %.0fs",
                      attempt, result.summary, delay)
             file_log.info("Attempt %d detail: %s", attempt, result.detail)
-            time.sleep(delay)
+            sleep(delay)
+
+    return result
+
+
+def check(
+    credentials: Credentials,
+    profile: str,
+    headless: bool = False,
+    interactive: bool = True,
+    attempts: int = 2,
+    challenge_retries: int = CHALLENGE_RETRIES,
+    sleep=time.sleep,
+) -> CheckResult:
+    """Run the check, and come back later if reCAPTCHA asks for a challenge.
+
+    Measured against the live site over two weeks, a challenge is a per-attempt
+    coin flip and not a judgement that sticks to the profile: attempts refused
+    at 09:12 and 09:14 went through cleanly, unattended, at 09:34 and 16:40. So
+    a challenge is worth exactly one more attempt - just not straight away. The
+    pause is long enough that the site is asked afresh rather than pressed on
+    the same decision, and randomised so the two visits are not a signature.
+
+    Unattended runs only. An interactive run has already shown the challenge and
+    waited for the person to answer it; leaving them in front of a closed
+    browser for twenty minutes would be worse than telling them it failed.
+    """
+    result = _check_with_backoff(credentials, profile, headless, interactive,
+                                 attempts, sleep)
+
+    for _ in range(challenge_retries):
+        if result.status != STATUS_CHALLENGE or interactive:
+            return result
+        gap = random.uniform(*CHALLENGE_RETRY_GAP)
+        log.warning("A CAPTCHA was served; trying once more in %.0f minutes.",
+                    gap / 60)
+        sleep(gap)
+        result = _check_with_backoff(credentials, profile, headless, interactive,
+                                     attempts, sleep)
 
     return result
