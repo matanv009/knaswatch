@@ -237,6 +237,15 @@ def create_listener_task() -> str:
         if "access is denied" in (result.stderr or result.stdout).lower():
             return _install_listener_startup()
         raise RuntimeError(f"Could not install Telegram listener: {(result.stderr or result.stdout).strip()}")
+    # The task is registered, so a Startup entry left by an earlier install that
+    # was refused a task is now a second way to start the same listener. Left in
+    # place it won: the listener it had started held the lock, the task's own
+    # run exited "already running", and the listener stayed the one with nothing
+    # to restart it - while this printed that the task had started it. Stopping
+    # the running listener hands it to the task now rather than at next login.
+    _listener_startup_path().unlink(missing_ok=True)
+    from .bot import stop_listener
+    stop_listener()
     result = subprocess.run(
         ["schtasks", "/Run", "/TN", LISTENER_TASK_NAME], capture_output=True, text=True,
     )

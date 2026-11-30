@@ -260,7 +260,7 @@ class IntegrationTests(unittest.TestCase):
                 if "/Create" in argv:
                     xml.append(Path(argv[argv.index("/XML") + 1]).read_text(encoding="utf-16"))
                 return Mock(returncode=0)
-            with patch.object(schedule, "DATA_DIR", Path(tmp)), patch.object(schedule, "ensure_dir"), patch.object(schedule.sys, "platform", "win32"), patch.object(schedule, "_python_for_background", return_value="pythonw.exe"), patch.object(schedule.subprocess, "run", side_effect=run) as runner:
+            with patch.object(schedule, "DATA_DIR", Path(tmp)), patch.object(schedule, "ensure_dir"), patch.object(schedule.sys, "platform", "win32"), patch.object(schedule, "_python_for_background", return_value="pythonw.exe"), patch.object(schedule, "_listener_startup_path", return_value=Path(tmp) / "listener.vbs"), patch.object(bot, "stop_listener"), patch.object(schedule.subprocess, "run", side_effect=run) as runner:
                 schedule.create_listener_task()
             root = ElementTree.fromstring(xml[0])
             ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
@@ -271,6 +271,30 @@ class IntegrationTests(unittest.TestCase):
             self.assertNotIn("--announce", arguments)
             self.assertEqual(runner.call_args.args[0][1], "/Run")
             self.assertFalse((Path(tmp) / "telegram-task.xml").exists())
+
+    def test_registered_task_takes_over_from_an_earlier_startup_fallback(self):
+        """An admin re-run after a refused install used to leave both mechanisms.
+
+        The Startup listener kept the lock, the task's run exited "already
+        running", and bot-install still said the task had started it.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            startup = Path(tmp) / "Startup" / "listener.vbs"
+            startup.parent.mkdir()
+            startup.write_text("left by the refused install", encoding="utf-16")
+            calls = []
+            def run(argv, **kwargs):
+                calls.append(argv[1])
+                return Mock(returncode=0)
+            def stop():
+                calls.append("stop")
+                self.assertFalse(startup.exists(), "stopped before the fallback was removed")
+            with patch.object(schedule, "DATA_DIR", Path(tmp)), patch.object(schedule, "ensure_dir"), patch.object(schedule.sys, "platform", "win32"), patch.object(schedule, "_python_for_background", return_value="pythonw.exe"), patch.object(schedule, "_listener_startup_path", return_value=startup), patch.object(bot, "stop_listener", side_effect=stop), patch.object(schedule.subprocess, "run", side_effect=run):
+                self.assertEqual(schedule.create_listener_task(), schedule.LISTENER_TASK_NAME)
+            self.assertFalse(startup.exists())
+            # Stopped after the task exists and before its run, so the task's
+            # own listener is the one that ends up holding the lock.
+            self.assertEqual(calls, ["/Create", "stop", "/Run"])
 
     def test_remote_check_parser_disables_delayed_captcha_retry(self):
         args = cli.build_parser().parse_args(["check", "--all", "--unattended", "--force-notify", "--no-challenge-retry"])
