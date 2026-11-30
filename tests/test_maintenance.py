@@ -240,6 +240,7 @@ class _Install:
         self._patch(state, "remove_profile", self._remove_profile)
 
         self._patch(scheduler, "delete_task", self._delete_task)
+        self._patch(scheduler, "delete_listener_task", lambda: None)
         self._patch(scheduler, "task_status", lambda: "not scheduled")
 
         self._patch(checker, "browser_profile_dir",

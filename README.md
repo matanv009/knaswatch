@@ -284,20 +284,51 @@ On macOS or Linux, add a cron entry instead:
 
 ## Notifications
 
+### Request checks from Telegram
+
+Run `knaswatch.bat bot-install` once to enable the command listener. It starts
+immediately and at Windows login without sending an automatic instruction message.
+If Windows denies task registration, a per-user Startup entry is used instead.
+Send `/menu` or `/start` to show it again. The buttons check one person's fines,
+everyone's fines, all watched cars' disabled parking permits, or everything.
+The compact button keyboard stays available at the bottom of the chat, with
+two buttons per row. It can be hidden using Telegram's keyboard control.
+The separate blue command-menu button is disabled.
+`/check` checks everything; `/fines` checks the profiles you can access;
+`/permits` checks all watched cars.
+
+The PC must be on, online and logged in. Telegram requests always send results,
+including unchanged results. Normal notification routing still applies, so the
+other subscribed recipients also receive the results. A CAPTCHA is reported
+immediately rather than holding the Telegram request for a delayed retry; it
+still needs a person at the PC to finish it through the normal check menu.
+
+Only existing paired private chats can request checks. Profile-limited recipients
+can only check their assigned profiles and cannot check the household's cars.
+Checks cannot overlap manual or scheduled checks; another request while busy is
+declined. Messages queued while the listener is off are discarded on startup.
+
+`knaswatch.bat bot-stop` stops the listener and removes its startup task. Stop it
+before pairing another recipient (`add-recipient`) or reconnecting Telegram,
+then run `bot-install` again. Uninstall removes the listener startup entry too. For a
+foreground listener, including on macOS/Linux, run `python -m knaswatch bot`.
+
 You are messaged when something changes, not every day:
 
 - **New or changed fines** — the list and the total.
 - **Fines cleared** — when a previously reported debt is gone.
-- **Repeated failures** — after two consecutive failed checks.
-- **A CAPTCHA challenge** — once, asking you to run the check yourself.
+- **A failed fines check** — after every unsuccessful run, including the first.
+- **A CAPTCHA challenge** — after every run that could not complete, asking you
+  to run the check yourself.
 
 A daily "all clear" is off by default. Turn it on by setting
 `"notify_all_clear": true` in `%LOCALAPPDATA%\KnasWatch\config.json`.
 
 ## Being a good neighbour
 
-One request per person per day, retried at most twice with a delay. This is a
-personal query against a public form, at a volume far below normal human use.
+One request per person per day, or two on a day the first is challenged, and
+retried at most twice with a delay. This is a personal query against a public
+form, at a volume far below normal human use.
 Please do not raise the frequency.
 
 ## Licence

@@ -83,17 +83,20 @@ def broadcast_household(token: str, recipients: list, text: str) -> list:
     return failed
 
 
-def send_to_chat(token: str, chat_id: str, text: str) -> None:
+def send_to_chat(token: str, chat_id: str, text: str, *, reply_markup=None) -> None:
     url = f"{API_BASE}/bot{token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
     try:
         response = httpx.post(
             url,
-            json={
-                "chat_id": chat_id,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            },
+            json=payload,
             timeout=TIMEOUT,
         )
     except httpx.HTTPError as exc:

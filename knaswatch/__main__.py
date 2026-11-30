@@ -534,6 +534,7 @@ def cmd_uninstall(args) -> int:
     # and a run that started mid-uninstall would write config and state files
     # back out behind us.
     if sys.platform == "win32":
+        scheduler.delete_listener_task()
         scheduler.delete_task()
         status = scheduler.task_status()
         if status != "not scheduled":
@@ -926,13 +927,47 @@ def cmd_schedule(args) -> int:
         print(f"  ! {exc}")
         return 1
     print(f"  Scheduled task '{name}' created; it runs daily at {args.at}.")
-    print("  If the PC is off at that time, it runs at the next login instead.")
+    print("  Missed fines checks run at the next login.")
+    print("  Parking permits run separately at 09:00, with no missed-start catch-up.")
     return 0
 
 
 def cmd_unschedule(args) -> int:
     scheduler.delete_task()
-    print("  Scheduled task removed.")
+    print("  Scheduled fines and parking permit tasks removed.")
+    return 0
+
+
+def cmd_bot(args) -> int:
+    from .bot import listen
+    listen(announce=args.announce)
+    return 0
+
+
+def cmd_bot_install(args) -> int:
+    if vault.load_telegram() is None:
+        print("Configure Telegram first: knaswatch.bat telegram")
+        return 1
+    # Report the mechanism create_listener_task actually used. Windows refuses
+    # to register a logon-trigger task on some accounts, and the fallback is a
+    # Startup entry with no RestartOnFailure behind it - a weaker promise than
+    # "installed and started", which this used to print either way.
+    installed = scheduler.create_listener_task()
+    print(f"Telegram listener started, installed as: {installed}")
+    if installed == scheduler.LISTENER_TASK_NAME:
+        print("  It starts at Windows login, and restarts by itself if it stops.")
+    else:
+        print("  Windows would not register a scheduled task for this account, so")
+        print("  the listener runs from your Startup folder instead. It comes back")
+        print("  at every login, but nothing restarts it if it stops in between.")
+        print("  To get that, run this command again from an administrator prompt.")
+    print("Send /menu to your bot for the check buttons.")
+    return 0
+
+
+def cmd_bot_stop(args) -> int:
+    scheduler.delete_listener_task()
+    print("Telegram listener stopped and removed from Windows startup.")
     return 0
 
 
@@ -1043,6 +1078,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("unschedule", help="remove the scheduled task").set_defaults(func=cmd_unschedule)
 
+    p = sub.add_parser("bot", help="listen for check commands from paired Telegram chats")
+    p.add_argument("--announce", action="store_true", help="send the check menu to paired recipients")
+    p.set_defaults(func=cmd_bot)
+    sub.add_parser("bot-install", help="start Telegram controls and enable them at Windows login").set_defaults(func=cmd_bot_install)
+    sub.add_parser("bot-stop", help="stop Telegram controls and remove their startup task").set_defaults(func=cmd_bot_stop)
+
     return parser
 
 
@@ -1052,13 +1093,34 @@ def main(argv=None) -> int:
     log = setup_logging(verbose=args.verbose)
 
     try:
+        from .locking import AlreadyRunning, process_lock
+        if args.command in ("check", "permits", "uninstall"):
+            with process_lock("check-run"):
+                return args.func(args)
+        if args.command in ("telegram", "add-recipient", "setup"):
+            # Pairing and the listener both consume getUpdates. Refuse to race
+            # rather than letting the listener swallow a fresh pairing code.
+            with process_lock("telegram-listener"):
+                return args.func(args)
         return args.func(args)
+    except AlreadyRunning as exc:
+        log.warning("%s. For Telegram pairing, stop the listener with bot-stop first.", exc)
+        return 3
     except vault.VaultError as exc:
         print(f"  ! {exc}")
         return 1
     except KeyboardInterrupt:
         print("\nCancelled.")
         return 130
+    except Exception:
+        # Last resort, and specifically for the scheduled run: pythonw.exe has
+        # no console and no stderr, so an unhandled exception there prints its
+        # traceback into nothing at all. The only evidence left is a task that
+        # exited 1 and a log file that stops mid-sentence - which is the least
+        # useful thing this tool can do. Anything reaching here gets written
+        # down first. The traceback is redacted like every other record.
+        log.exception("The run stopped on an unexpected error.")
+        return 1
 
 
 if __name__ == "__main__":
